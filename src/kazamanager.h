@@ -24,6 +24,12 @@ class KaZaUser;
 class KaZaManager : public QObject
 {
     Q_OBJECT
+    // TLS material of the server, for plugins that open their own TLS port (e.g. a video server): PEM text,
+    // read from /var/lib/kazad at each access. Server QML only; the key is encrypted with sslPassKey.
+    Q_PROPERTY(QString sslCertificate READ sslCertificate CONSTANT FINAL)
+    Q_PROPERTY(QString sslKey READ sslKey CONSTANT FINAL)
+    Q_PROPERTY(QString sslCa READ sslCa CONSTANT FINAL)
+    Q_PROPERTY(QString sslPassKey READ sslPassKey CONSTANT FINAL)
     QSettings m_settings;
     QQmlApplicationEngine engine;
     QList<KaZaObject*> m_objects;
@@ -43,10 +49,16 @@ class KaZaManager : public QObject
 
 public:
     explicit KaZaManager(QObject *parent = nullptr);
+    ~KaZaManager() override;
 
     bool isInitialized() const { return m_initialized; }
+    QString sslCertificate() const;
+    QString sslKey() const;
+    QString sslCa() const;
+    QString sslPassKey() const;
     static KaZaManager *getInstance();
     static void registerObject(KaZaObject* obj);
+    static void unregisterObject(KaZaObject* obj);
     static void registerAlarm(KzAlarm* obj);
     static const QList<KzAlarm*>& alarms();
     static KaZaObject* getObject(const QString &name);

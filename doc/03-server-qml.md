@@ -205,6 +205,18 @@ kazamanager.notify("Motion detected in the garden")
 kazamanager.notify("/alice /bob Alarm: front door open")
 ```
 
+### TLS material of the server
+
+Read-only properties for plugins that open their own TLS port with the certificates of `kazad`
+(e.g. the video plugin): `sslCertificate`, `sslKey` (encrypted PEM), `sslCa` (all PEM text, read from
+`/var/lib/kazad`) and `sslPassKey` (password of the key, `ssl/keypassword`). They are only available to the
+server QML, which is trusted; never copy them into an object or a log.
+
+```qml
+VideoServer { certificate: kazamanager.sslCertificate; key: kazamanager.sslKey
+              keyPassword: kazamanager.sslPassKey; ca: kazamanager.sslCa }
+```
+
 ### Run a database query
 
 ```qml

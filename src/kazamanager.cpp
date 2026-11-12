@@ -67,6 +67,28 @@ bool KaZaManager::ensureCertificatesExist()
     return KaZaCertificateGenerator::generateCertificates(hostname, keyPassword, "/var/lib/kazad");
 }
 
+static QString readPemFile(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QFile::ReadOnly)) {
+        qWarning() << "Cannot read" << path << ":" << f.errorString();
+        return QString();
+    }
+    return QString::fromUtf8(f.readAll());
+}
+
+QString KaZaManager::sslCertificate() const { return readPemFile("/var/lib/kazad/server.cert.pem"); }
+QString KaZaManager::sslKey() const { return readPemFile("/var/lib/kazad/server.key"); }
+QString KaZaManager::sslCa() const { return readPemFile("/var/lib/kazad/ca.cert.pem"); }
+QString KaZaManager::sslPassKey() const { return m_settings.value("ssl/keypassword").toString(); }
+
+KaZaManager::~KaZaManager()
+{
+    // Members are destroyed after this body: stop KaZaObject destructors from touching m_objects
+    if(m_instance == this)
+        m_instance = nullptr;
+}
+
 KaZaManager::KaZaManager(QObject *parent)
     : QObject{parent}
     , m_settings("/etc/kazad.conf", QSettings::Format::IniFormat)
@@ -95,6 +117,7 @@ KaZaManager::KaZaManager(QObject *parent)
         qDebug() << "Start QML config" << qmlconf;
         const QUrl url(qmlconf);
         engine.rootContext()->setContextProperty("kazamanager", this);
+        engine.addImportPath("/usr/share/kaza/qml");
         engine.load(url);
     }
     else
@@ -208,6 +231,8 @@ void KaZaManager::registerObject(KaZaObject* obj) {
         qWarning() << "No KaZaManager object";
         return;
     }
+    if(m_instance->m_objects.contains(obj))
+        return; // already registered (setName() registers again)
     m_instance->m_objects.append(obj);
     if (m_instance->m_objects.size() > 10000)
         qWarning() << "KaZaManager: m_objects exceeded 10000 entries — possible runaway registration";
@@ -220,6 +245,11 @@ void KaZaManager::registerObject(KaZaObject* obj) {
             conn->subscribeToObject(obj, nextIndex);
         }
     }
+}
+
+void KaZaManager::unregisterObject(KaZaObject* obj) {
+    if(m_instance)
+        m_instance->m_objects.removeAll(obj);
 }
 
 void KaZaManager::registerAlarm(KzAlarm *obj)
@@ -623,6 +653,10 @@ void KaZaManager::_remoteDisconnection() {
     }
     m_remoteclients.removeAll(connection);
     connection->deleteLater();
+}
+
+void kaZaUnregisterObject(KaZaObject *obj) {
+    KaZaManager::unregisterObject(obj);
 }
 
 void kaZaRegisterObject(KaZaObject *obj) {

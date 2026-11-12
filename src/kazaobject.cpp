@@ -4,6 +4,7 @@
 KaZaObject::KaZaObject(QObject *parent)
     : QObject{parent}
 {
+    _trackLastChange();
 }
 
 
@@ -11,7 +12,24 @@ KaZaObject::KaZaObject(const QString &name, QObject *parent)
     : QObject{parent}
     , m_name(name)
 {
+    _trackLastChange();
     kaZaRegisterObject(this);
+}
+
+// Subclasses (e.g. KnxObject) keep their own value and never call KaZaObject::setValue(),
+// but they all emit valueChanged(): track the timestamp there. This connection is made
+// first, so it runs before any slot connected later (e.g. the connection's sender).
+void KaZaObject::_trackLastChange()
+{
+    QObject::connect(this, &KaZaObject::valueChanged, this, [this]() {
+        m_lastChange = QDateTime::currentDateTime();
+    });
+}
+
+KaZaObject::~KaZaObject()
+{
+    // Never leave a dangling pointer in the manager's list
+    kaZaUnregisterObject(this);
 }
 
 QString KaZaObject::name() const {
@@ -41,6 +59,11 @@ QVariant KaZaObject::rawid() const
 {
     // By default, no data
     return QVariant();
+}
+
+QDateTime KaZaObject::lastChange() const
+{
+    return m_lastChange;
 }
 
 QVariant KaZaObject::value() const

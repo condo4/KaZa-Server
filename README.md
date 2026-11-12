@@ -203,9 +203,9 @@ See [Plugin Development Guide](doc/06-plugin-development.md) for creating your o
 ```bash
 # Install dependencies
 sudo apt install build-essential cmake git \
-    qt6-base-dev qt6-declarative-dev \
+    qt6-base-dev qt6-declarative-dev qt6-positioning-dev \
     libqt6sql6 qml6-module-qtqml \
-    libsystemd-dev
+    libsystemd-dev libssl-dev
 
 # Clone repository
 git clone https://github.com/yourusername/kaza-server.git
