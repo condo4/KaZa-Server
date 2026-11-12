@@ -25,6 +25,7 @@ class KaZaConnection : public QObject
     QMap<QString, quint16>      m_ids;
     QMap<uint16_t, QTcpSocket*> m_sockets;
     bool m_dmzEnabled {false};
+    bool m_lastChangeEnabled {false};   // opt-in: FEATURES:LASTCHANGE
     bool m_valid {false};
     QGeoCoordinate m_gpsPosition;
     QString m_gpsProvider;
@@ -35,6 +36,8 @@ public:
     void sendNotify(QString text);
     void askPosition();
     void sendObjectsList();
+    void sendObjectTimes();
+    void sendObjectValue(KaZaObject *obj, quint16 index);
     void enableDMZ();
     void subscribeToObject(KaZaObject *obj, quint16 index, bool sendDesc = true);
     bool isDmzEnabled() const { return m_dmzEnabled; }

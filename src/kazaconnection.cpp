@@ -69,6 +69,27 @@ void KaZaConnection::sendObjectsList()
             objects[obj->name()] = std::pair<QVariant, QString>(obj->value(), obj->unit());
     }
     m_protocol.sendFrameObjectsList(objects);
+    if (m_lastChangeEnabled)
+        sendObjectTimes();
+}
+
+void KaZaConnection::sendObjectTimes()
+{
+    QHash<QString, qint64> times;
+    for (KaZaObject *obj : KaZaManager::objects()) {
+        if (obj && obj->lastChange().isValid())
+            times[obj->name()] = obj->lastChange().toMSecsSinceEpoch();
+    }
+    m_protocol.sendFrameObjectTimes(times);
+}
+
+// Sends an object value; the last-change timestamp is appended only for clients that opted in
+void KaZaConnection::sendObjectValue(KaZaObject *obj, quint16 index)
+{
+    qint64 ts = -1;
+    if (m_lastChangeEnabled && obj->lastChange().isValid())
+        ts = obj->lastChange().toMSecsSinceEpoch();
+    m_protocol.sendObject(index, obj->value(), false, ts);
 }
 
 void KaZaConnection::enableDMZ()
@@ -117,7 +138,7 @@ void KaZaConnection::subscribeToObject(KaZaObject *obj, quint16 index, bool send
     // Send initial value only if objects list wasn't sent
     // (OBJLIST already contains current values)
     if (sendDesc && obj->value().isValid()) {
-        m_protocol.sendObject(index, obj->value(), false);
+        sendObjectValue(obj, index);
     }
 }
 
@@ -153,7 +174,7 @@ void KaZaConnection::_processVersionNegotiated(QString &username, QString &devic
     // Send all registered objects to client
     for (auto it = m_obj.constBegin(); it != m_obj.constEnd(); ++it)
     {
-        m_protocol.sendObject(m_ids.value(it.key()), it.value()->value(), false);
+        sendObjectValue(it.value(), m_ids.value(it.key()));
     }
 }
 
@@ -203,6 +224,17 @@ void KaZaConnection::_processFrameSystem(const QString &command) {
         return;
     }
 
+    if(c[0] == "FEATURES" && c.size() > 1 && c[1] == "LASTCHANGE")
+    {
+        // Opt-in: append last-change timestamps to FRAME_OBJVALUE and send FRAME_OBJTIMES.
+        // Off by default so regular clients get unchanged frames.
+        if (!m_lastChangeEnabled) {
+            m_lastChangeEnabled = true;
+            sendObjectTimes();
+        }
+        return;
+    }
+
     if(c[0] == "DMZ")
     {
         // Enable DMZ mode - subscribe to all objects
@@ -241,7 +273,7 @@ void KaZaConnection::_processFrameSystem(const QString &command) {
         m_protocol.sendCommand("OBJDESC:" + name + ":" + m_obj.value(name)->unit());
         if(m_obj.value(name)->value().isValid())
         {
-            m_protocol.sendObject(m_ids.value(name), m_obj.value(name)->value(), false);
+            sendObjectValue(m_obj.value(name), m_ids.value(name));
         }
         return;
     }
@@ -344,7 +376,7 @@ void KaZaConnection::_objectChanged() {
 #ifdef DEBUG_CONNECTION
     qDebug() << "_objectChanged " << obj->name() << obj->value();
 #endif
-    m_protocol.sendObject(m_ids.value(obj->name()), obj->value(), false);
+    sendObjectValue(obj, m_ids.value(obj->name()));
 }
 
 void KaZaConnection::_disconnectFromHost()

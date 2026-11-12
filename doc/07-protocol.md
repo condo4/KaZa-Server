@@ -49,6 +49,7 @@ Minimum frame size: 5 bytes (type + length, zero-length payload).
 | 11 | `FRAME_REQUEST` | client → server | Service request (name + key/value parameters) |
 | 12 | `FRAME_RESPONSE` | server → client | Service response (table, value or error) |
 | 13 | `FRAME_CANCEL` | client → server | Cancel a pending service request |
+| 14 | `FRAME_OBJTIMES` | server → client | Last-change timestamps of all objects (opt-in) |
 | 255 | `FRAME_VERSION` | client → server | Version negotiation handshake |
 
 ---
@@ -161,6 +162,7 @@ Payload: UTF-8 encoded string. Commands are colon-delimited: `VERB:arg1:arg2`.
 | `LISTOBJECTS` | `LISTOBJECTS` | Request a comma-separated list of all object names |
 | `PING` | `PING` | Keepalive |
 | `POSITION` | `POSITION:<lat>:<lon>:<alt>:<accuracy>:<provider>` | Report GPS position from the client |
+| `FEATURES` | `FEATURES:LASTCHANGE` | Opt in to last-change timestamps (see below). Ignored by servers that do not know it |
 
 **Notes on `OBJ`**: once subscribed, the server sends `OBJDESC` and the current
 value. Future value changes arrive as `FRAME_OBJVALUE` with the assigned index.
@@ -212,7 +214,26 @@ After the quint16 object ID, the rest of the payload is serialised with
   [0..1] quint16  objectId  (big-endian)
   [2..N] QVariant value     (Qt 6.0 variant encoding)
   [N+1]  bool     confirm
+  [N+2]  qint64   lastChangeMs   (OPTIONAL, see below)
 ```
+
+**Optional last-change timestamp.** `lastChangeMs` (milliseconds since the Unix
+epoch, UTC) is appended **only** on server → client frames, and **only** for
+connections that sent `FEATURES:LASTCHANGE`. It is never sent by default, so
+regular clients receive byte-identical frames. Receivers read it only if bytes
+remain after `confirm` (`-1` when absent); clients that predate it ignore
+trailing bytes. Objects whose value never changed since the server started have
+no timestamp and the field is omitted.
+
+---
+
+## FRAME_OBJTIMES (14)
+
+Server → client, opt-in only: sent after `FEATURES:LASTCHANGE`, and again after
+every `FRAME_OBJLIST` for that connection. **Payload: zlib-compressed**
+QDataStream (Qt_6_0) of `QHash<QString, qint64>`: object name → last-change time
+in ms since the Unix epoch (UTC). Objects with no known change time are omitted.
+`FRAME_OBJLIST` itself is unchanged.
 
 ---
 
