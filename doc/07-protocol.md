@@ -3,8 +3,8 @@
 This document specifies the binary protocol used between `kazad` and clients
 (KaZa-Client, `kls`, or any third-party implementation).
 
-Transport: **SSL/TLS over TCP**. Both the main port (`:4242`) and the control
-port (`:4243`) use the same frame format.
+Transport: **SSL/TLS over TCP**. Both the main port (`:1754`) and the control
+port (`:43500`) use the same frame format.
 
 Protocol version: **1.0** (`PROTOCOL_VERSION_MAJOR = 1`, `PROTOCOL_VERSION_MINOR = 0`).
 
@@ -86,8 +86,8 @@ unspecified order.
 
 ### 1. SSL handshake
 
-The main port (`:4242`) requires mutual TLS — the client must present a
-certificate signed by the server's CA. The control port (`:4243`) requires
+The main port (`:1754`) requires mutual TLS — the client must present a
+certificate signed by the server's CA. The control port (`:43500`) requires
 only a server certificate (no client cert).
 
 ### 2. Version negotiation
@@ -426,7 +426,7 @@ Common states: `0` = UnconnectedState, `2` = HostLookupState,
 
 Minimum viable client:
 
-1. Establish a mutual-TLS TCP connection to port 4242.
+1. Establish a mutual-TLS TCP connection to port 1754.
 2. Send `FRAME_VERSION` with your credentials.
 3. Wait for `FRAME_SYSTEM "CONNECTED"`.
 4. Optionally send `FRAME_SYSTEM "OBJLIST?"` for a full snapshot.
@@ -437,5 +437,5 @@ Minimum viable client:
 
 SSL requirements:
 - Client certificate signed by the server's CA (`ca.cert.pem`)
-- Or use the control port (`:4243`, no client cert required) to obtain the CA
+- Or use the control port (`:43500`, no client cert required) to obtain the CA
   certificate first.

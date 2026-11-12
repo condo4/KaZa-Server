@@ -244,7 +244,7 @@ int sslPortMode(const QString &filterPattern, const QString &specificObject, boo
     }
 
     QString host = settings.value("ssl/host").toString();
-    int port = settings.value("ssl/port", 1756).toInt();
+    int port = settings.value("ssl/port", 1754).toInt();
     QString caCertPath = settings.value("ssl/cacert").toString();
     QString clientCertPath = settings.value("ssl/client_cert").toString();
     QString clientKeyPath = settings.value("ssl/client_key").toString();

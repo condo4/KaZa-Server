@@ -25,14 +25,14 @@
 │  │  └──────────────────┘   └──────────────────────────┘    │   │
 │  │                                                          │   │
 │  │  ┌──────────────────┐   ┌──────────────────────────┐    │   │
-│  │  │  SSL TCP :4242   │   │  SSL TCP :4243 (control) │    │   │
+│  │  │  SSL TCP :1754   │   │  SSL TCP :43500 (control)│    │   │
 │  │  │  (app clients)   │   │  (cert distribution)     │    │   │
 │  │  └──────────────────┘   └──────────────────────────┘    │   │
 │  └──────────────────────────────────────────────────────────┘   │
 │                                                                  │
 │  External buses: knxd (KNX), MQTT broker, …                     │
 └─────────────────────────────────────────────────────────────────┘
-          │ SSL TCP :4242
+          │ SSL TCP :1754
           │
 ┌─────────▼───────────────────────────────────────────────────────┐
 │  KaZa-Client (Linux / Windows / Android)                        │
@@ -119,7 +119,7 @@ KaZa-Server-Mqtt/
 
 ## Connection lifecycle
 
-### Application client (port 4242)
+### Application client (port 1754)
 
 ```
 Client                              Server
@@ -144,7 +144,7 @@ Client                              Server
   │◀─── FRAME_SYSTEM "NOTIFY:…" ───────│  (push notification)
 ```
 
-### Control port (port 4243)
+### Control port (port 43500)
 
 Used for certificate distribution and remote management. SSL without client
 certificate requirement (`VerifyNone`). Same frame protocol but typically only
@@ -223,5 +223,5 @@ Certificate files:
 - `/var/lib/kazad/server.cert.pem` — server certificate
 - `/var/lib/kazad/server.key` — encrypted private key
 
-The control port (`:4243`) can be used to distribute `ca.cert.pem` to new
+The control port (`:43500`) can be used to distribute `ca.cert.pem` to new
 clients that do not yet have a trusted certificate.

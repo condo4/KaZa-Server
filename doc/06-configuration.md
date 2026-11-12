@@ -16,21 +16,21 @@ The daemon reads `/etc/kazad.conf` at startup. The file uses INI format
 [ssl]
 hostname    = myhome.example.com   ; Used in the generated certificate (SAN/CN)
 keypassword = changeme             ; Password for the private key file
-port        = 4242                 ; Port the app clients connect to
+port        = 1754                 ; Port the app clients connect to
 ```
 
 | Key | Required | Description |
 |---|---|---|
 | `hostname` | Yes | Hostname or IP for the SSL certificate. Must match what clients use to connect. |
 | `keypassword` | Yes | Password used to encrypt the server private key. |
-| `port` | No (default 4242) | TCP port for the main SSL server. |
+| `port` | No (default 1754) | TCP port for the main SSL server. |
 
 ### [control] — control port
 
 ```ini
 [control]
 enable = true    ; true to start the control port (default: true)
-port   = 4243   ; Port for the control server (no client cert required)
+port   = 43500   ; Port for the control server (no client cert required)
 ```
 
 The control port uses SSL without client certificate verification. Its primary
@@ -100,7 +100,7 @@ it by:
 1. **Manual copy**: copy `ca.cert.pem` to each client device via USB, SSH, or
    secure file transfer.
 
-2. **Control port**: the control port (`:4243`) serves the certificate without
+2. **Control port**: the control port (`:43500`) serves the certificate without
    requiring a client certificate. A first-run client can retrieve it over the
    local network. This is convenient but requires the user to verify the
    certificate fingerprint on first trust.

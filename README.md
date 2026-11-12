@@ -265,7 +265,7 @@ app=/var/lib/kaza/client.rcc
 host=home.example.com
 
 [ssl]
-port=1756
+port=1754
 ca_file=/etc/kaza/ssl/ca.cert.pem
 cert_file=/etc/kaza/ssl/server.cert
 private_key_file=/etc/kaza/ssl/server.key

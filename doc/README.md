@@ -28,7 +28,7 @@ kazad (daemon)
 ├── org.kazoe.kaza 1.0         ← core QML types
 ├── org.kazoe.knx 1.0          ← KNX plugin (optional)
 ├── org.kazoe.mqtt 1.0         ← MQTT plugin (optional)
-└── serves SSL TCP :4242       ← KaZa-Client connects here
+└── serves SSL TCP :1754       ← KaZa-Client connects here
 
 KaZa-Client (Linux / Windows / Android)
 ├── connects to kazad
