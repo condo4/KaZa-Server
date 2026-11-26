@@ -14,6 +14,12 @@
 #include <QHostInfo>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QDateTime>
+#include <QHash>
+#include <QXmlStreamReader>
+#include <QFileDevice>
+#include <termios.h>
+#include <unistd.h>
 #include "../protocol/kazaprotocol.h"
 
 struct FilterSegment {
@@ -135,6 +141,173 @@ void printObjects(const QHash<QString, std::pair<QVariant, QString>> &objects, c
     }
 }
 
+// Read a line from stdin, optionally without echo (passwords)
+static QString promptLine(const QString &label, const QString &defaultValue = QString(), bool secret = false)
+{
+    QTextStream out(stderr);
+    QTextStream in(stdin);
+
+    out << label;
+    if (!defaultValue.isEmpty())
+        out << " [" << defaultValue << "]";
+    out << ": " << Qt::flush;
+
+    termios oldt{};
+    bool restore = false;
+    if (secret && isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &oldt) == 0) {
+        termios newt = oldt;
+        newt.c_lflag &= ~ECHO;
+        restore = tcsetattr(STDIN_FILENO, TCSANOW, &newt) == 0;
+    }
+
+    QString value = in.readLine().trimmed();
+
+    if (restore) {
+        tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+        out << Qt::endl;
+    }
+    return value.isEmpty() ? defaultValue : value;
+}
+
+static bool writePrivateFile(const QString &path, const QString &content, bool secret)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        qDebug() << "Failed to write" << path << ":" << f.errorString();
+        return false;
+    }
+    f.write(content.toUtf8());
+    f.close();
+    if (secret)
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return true;
+}
+
+// Interactive login: fetch client certificates from the control port and store them
+// in ~/.config/KaZoe/kls.conf and ~/.config/KaZoe/kls/ (same exchange as KaZa-Control-Panel)
+int loginMode()
+{
+    const QString host = promptLine("Server address");
+    if (host.isEmpty()) {
+        qDebug() << "Server address is required";
+        return -1;
+    }
+    const int controlPort = promptLine("Control port", "43500").toInt();
+    const QString adminPassword = promptLine("Admin password (control/password of kazad.conf)", QString(), true);
+    const QString username = promptLine("User");
+    const QString userPassword = promptLine("User password (encrypts your client key)", QString(), true);
+
+    if (adminPassword.isEmpty() || username.isEmpty() || userPassword.isEmpty()) {
+        qDebug() << "Admin password, user and user password are required";
+        return -1;
+    }
+    if (adminPassword.contains(QRegularExpression("\\s")) || username.contains(QRegularExpression("\\s"))
+        || userPassword.contains(QRegularExpression("\\s"))) {
+        qDebug() << "Spaces are not allowed in passwords and user name";
+        return -1;
+    }
+
+    QSslSocket socket;
+    QSslConfiguration sslConfig = socket.sslConfiguration();
+    sslConfig.setPeerVerifyMode(QSslSocket::VerifyNone);
+    socket.setSslConfiguration(sslConfig);
+    QObject::connect(&socket, QOverload<const QList<QSslError> &>::of(&QSslSocket::sslErrors),
+                     [&socket](const QList<QSslError> &) { socket.ignoreSslErrors(); });
+
+    socket.connectToHostEncrypted(host, controlPort);
+    if (!socket.waitForEncrypted(5000)) {
+        qDebug() << "Connection error:" << socket.errorString();
+        return -1;
+    }
+
+    socket.write(QString("clientconf? %1 %2 %3\n").arg(adminPassword, username, userPassword).toUtf8());
+    socket.flush();
+
+    QByteArray data;
+    while (!data.contains("</param>") && !data.contains("ERROR:")) {
+        if (!socket.waitForReadyRead(10000)) {
+            qDebug() << "No response from server:" << socket.errorString();
+            return -1;
+        }
+        data += socket.readAll();
+    }
+    socket.disconnectFromHost();
+
+    if (data.contains("ERROR:")) {
+        const QString err = QString::fromUtf8(data).trimmed();
+        if (err.contains("Authentication failed"))
+            qDebug().noquote() << "Server error:" << err << "- the Admin Password is wrong";
+        else
+            qDebug().noquote() << "Server error:" << err;
+        return -1;
+    }
+
+    QHash<QString, QString> fields;
+    QXmlStreamReader xml(data);
+    while (!xml.atEnd()) {
+        if (xml.readNext() == QXmlStreamReader::StartElement && xml.name() != u"param") {
+            const QString name = xml.name().toString();
+            fields[name] = xml.readElementText().trimmed();
+        }
+    }
+    if (xml.hasError()) {
+        qDebug().noquote() << "Failed to parse server response:" << xml.errorString();
+        return -1;
+    }
+
+    for (const char *k : {"sslhost", "sslport", "certificate", "key", "ca"}) {
+        if (fields.value(k).isEmpty()) {
+            qDebug() << "Server response is missing field" << k;
+            return -1;
+        }
+    }
+
+    // The server never checks the user password: it only encrypts the key (or is ignored if the
+    // user already has a certificate). Verify here that it really decrypts the key we received.
+    {
+        QSslKey testKey(fields["key"].toUtf8(), QSsl::Rsa, QSsl::Pem, QSsl::PrivateKey, userPassword.toUtf8());
+        if (testKey.isNull()) {
+            qDebug() << "The User Password is wrong: it does not decrypt the client key of user" << username
+                     << "(a certificate already exists on the server for this user with another password)";
+            return -1;
+        }
+    }
+
+    QDir dir(QDir::homePath() + "/.config/KaZoe/kls");
+    if (!dir.mkpath(".")) {
+        qDebug() << "Cannot create" << dir.path();
+        return -1;
+    }
+    QFile::setPermissions(dir.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+    const QString caPath = dir.filePath("ca.cert.pem");
+    const QString certPath = dir.filePath("client.cert");
+    const QString keyPath = dir.filePath("client.key");
+    if (!writePrivateFile(caPath, fields["ca"], false)
+        || !writePrivateFile(certPath, fields["certificate"], false)
+        || !writePrivateFile(keyPath, fields["key"], true))
+        return -1;
+
+    const QString confPath = QDir::homePath() + "/.config/KaZoe/kls.conf";
+    {
+        QSettings settings(confPath, QSettings::IniFormat);
+        settings.setValue("control/host", host);
+        settings.setValue("control/port", controlPort);
+        settings.setValue("ssl/host", fields["sslhost"]);
+        settings.setValue("ssl/port", fields["sslport"].toInt());
+        settings.setValue("ssl/cacert", caPath);
+        settings.setValue("ssl/client_cert", certPath);
+        settings.setValue("ssl/client_key", keyPath);
+        settings.setValue("ssl/client_pass", userPassword);
+        settings.sync();
+    }
+    QFile::setPermissions(confPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+
+    QTextStream(stdout) << "Login OK for " << username << " on " << fields["sslhost"] << ":" << fields["sslport"]
+                        << "\nConfiguration written to " << confPath << " and " << dir.path() << Qt::endl;
+    return 0;
+}
+
 // Control port mode (simple SSL, text-based protocol)
 int controlPortMode(const QString &filterPattern, const QString &specificObject, bool verbose)
 {
@@ -228,18 +401,50 @@ int controlPortMode(const QString &filterPattern, const QString &specificObject,
     return -1;
 }
 
+// Convert the text given on the command line to the type of the object's current value
+static bool parseValue(const QString &text, const QVariant &current, QVariant &result)
+{
+    const QString t = text.trimmed().toLower();
+    const bool isTrue = (t == "true" || t == "1" || t == "on" || t == "yes");
+    const bool isFalse = (t == "false" || t == "0" || t == "off" || t == "no");
+
+    if (!current.isValid() || current.isNull()) {
+        // Unknown type: guess
+        if (isTrue || isFalse) { result = isTrue; return true; }
+        bool ok = false;
+        const qlonglong i = text.toLongLong(&ok);
+        if (ok) { result = i; return true; }
+        const double d = text.toDouble(&ok);
+        if (ok) { result = d; return true; }
+        result = text;
+        return true;
+    }
+
+    if (current.metaType().id() == QMetaType::Bool) {
+        if (!isTrue && !isFalse)
+            return false;
+        result = isTrue;
+        return true;
+    }
+
+    result = text;
+    return result.convert(current.metaType());
+}
+
 // Main SSL port mode (with client certificates and binary protocol)
-int sslPortMode(const QString &filterPattern, const QString &specificObject, bool verbose)
+int sslPortMode(const QString &filterPattern, const QString &specificObject, bool verbose, bool follow, bool doSet = false, const QString &setValue = QString())
 {
     QSslSocket socket;
 
-    // Read configuration from KaZa-Control-Panel.conf
-    QString configPath = QDir::homePath() + "/.config/KaZoe/KaZa-Control-Panel.conf";
+    // Read configuration from kls.conf (written by "kls --login"), falling back to KaZa-Control-Panel.conf
+    QString configPath = QDir::homePath() + "/.config/KaZoe/kls.conf";
+    if (!QFile::exists(configPath))
+        configPath = QDir::homePath() + "/.config/KaZoe/KaZa-Control-Panel.conf";
     QSettings settings(configPath, QSettings::IniFormat);
 
     if (!settings.contains("ssl/host")) {
-        qDebug() << "Error: SSL configuration not found in" << configPath;
-        qDebug() << "Please run KaZa-Control-Panel first to configure the connection";
+        qDebug() << "Error: SSL configuration not found";
+        qDebug() << "Please run \"kls --login\" to configure the connection";
         return -1;
     }
 
@@ -309,10 +514,24 @@ int sslPortMode(const QString &filterPattern, const QString &specificObject, boo
     QHash<QString, std::pair<QVariant, QString>> objectsList;
     int exitCode = -1;
 
+    // Follow mode state: index -> name, name -> (last value, unit)
+    QHash<quint16, QString> followNames;
+    QHash<QString, std::pair<QVariant, QString>> followState;
+    QVariant setCurrent, setLast;
+
     // Connect protocol signals
     QObject::connect(&protocol, &KaZaProtocol::versionIncompatible, [&](QString reason) {
+        qDebug().noquote() << "Version incompatible:" << reason;
         socket.disconnectFromHost();
         exitCode = -1;
+    });
+
+    // Once the server answers CONNECTED, ask it for the full objects list
+    QObject::connect(&protocol, &KaZaProtocol::frameCommand, [&](QString cmd) {
+        if (cmd == "CONNECTED")
+            protocol.sendCommand("OBJLIST?");
+        else if (cmd.startsWith("ERROR"))
+            qDebug().noquote() << "Server:" << cmd;
     });
 
     QObject::connect(&protocol, &KaZaProtocol::frameObjectsList,
@@ -320,12 +539,92 @@ int sslPortMode(const QString &filterPattern, const QString &specificObject, boo
         objectsListReceived = true;
         objectsList = objects;
 
-        // Print objects
-        printObjects(objectsList, filterPattern, specificObject);
+        // Print objects (not when writing a value)
+        if (!doSet)
+            printObjects(objectsList, filterPattern, specificObject);
 
-        // Disconnect
-        socket.disconnectFromHost();
-        exitCode = 0;
+        if (doSet) {
+            // Write mode: subscribe to the object, send the new value, wait briefly for the echo
+            if (!objectsList.contains(specificObject)) {
+                qDebug().noquote() << "Object not found:" << specificObject;
+                socket.disconnectFromHost();
+                exitCode = 1;
+                return;
+            }
+            const QVariant current = objectsList.value(specificObject).first;
+            QVariant newValue;
+            if (!parseValue(setValue, current, newValue)) {
+                qDebug().noquote() << "Invalid value" << setValue << "for" << specificObject
+                                   << "(type" << current.typeName() << ")";
+                socket.disconnectFromHost();
+                exitCode = 1;
+                return;
+            }
+            setCurrent = current;
+            setLast = current;
+            protocol.sendCommand("OBJ:" + specificObject + ":0");
+            protocol.sendObject(0, newValue, false);
+            exitCode = 0;
+            // The server echoes the change to subscribers; give it a moment, then report
+            QTimer::singleShot(1000, [&, newValue]() {
+                QTextStream out(stdout);
+                out << specificObject << ": " << setCurrent.toString() << " -> " << setLast.toString();
+                if (setLast != newValue)
+                    out << "  (sent " << newValue.toString() << ", change not confirmed by the server)";
+                out << Qt::endl;
+                socket.disconnectFromHost();
+            });
+            return;
+        }
+
+        if (!follow) {
+            // Disconnect
+            socket.disconnectFromHost();
+            exitCode = 0;
+            return;
+        }
+
+        // Follow mode: subscribe to every matching object and keep the connection open
+        QStringList keys = objectsList.keys();
+        std::sort(keys.begin(), keys.end());
+        quint16 index = 0;
+        for (const QString &name : std::as_const(keys)) {
+            if (!specificObject.isEmpty() ? name != specificObject
+                                          : !matchesFilter(name, filterPattern))
+                continue;
+            followNames[index] = name;
+            followState[name] = objectsList.value(name);
+            protocol.sendCommand("OBJ:" + name + ":" + QString::number(index));
+            index++;
+        }
+        if (followNames.isEmpty()) {
+            socket.disconnectFromHost();
+            exitCode = 1;
+        }
+    });
+
+    // Follow mode: one log line per value change
+    QObject::connect(&protocol, &KaZaProtocol::frameOject,
+                     [&](quint16 id, QVariant value, bool, qint64) {
+        if (doSet) {
+            if (id == 0)
+                setLast = value;
+            return;
+        }
+        if (!follow || !followNames.contains(id))
+            return;
+        const QString &name = followNames[id];
+        auto &state = followState[name];
+        if (state.first == value && state.first.isValid() == value.isValid())
+            return; // initial value echo or unchanged
+        state.first = value;
+
+        QTextStream out(stdout);
+        out << QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss.zzz") << "  "
+            << name.leftJustified(60, ' ') << value.toString();
+        if (!state.second.isEmpty())
+            out << " " << state.second;
+        out << Qt::endl;
     });
 
     // SSL connection signals
@@ -341,12 +640,16 @@ int sslPortMode(const QString &filterPattern, const QString &specificObject, boo
     });
 
     QObject::connect(&socket, &QSslSocket::disconnected, [&]() {
+        if (exitCode == -1 && !socket.errorString().isEmpty())
+            qDebug().noquote() << (objectsListReceived ? "Connection lost:" : "Disconnected before objects list:")
+                               << socket.errorString();
         QCoreApplication::quit();
     });
 
     // Setup timeout
     QTimer::singleShot(10000, [&]() {
         if (!objectsListReceived) {
+            qDebug() << "Timeout waiting for the objects list";
             socket.disconnectFromHost();
             exitCode = -1;
         }
@@ -382,19 +685,36 @@ int main(int argc, char *argv[])
     QString filterPattern;
     QString specificObject;
 
-    int argStart = 1;
-    if (argc > 1 && QString::fromUtf8(argv[1]) == "--ssl") {
-        useSslPort = true;
-        argStart = 2;
+    bool follow = false;
+    bool doSet = false;
+    QString setValueText;
+    QStringList positional;
+
+    for (int i = 1; i < argc; ++i) {
+        const QString arg = QString::fromUtf8(argv[i]);
+        if (arg == "--ssl") {
+            useSslPort = true;
+        } else if (arg == "-v") {
+            verbose = true;
+        } else if (arg == "--login") {
+            return loginMode();
+        } else if (arg == "--set") {
+            if (i + 2 >= argc) {
+                qDebug() << "Usage: kls --set <object> <value>";
+                return 1;
+            }
+            doSet = true;
+            specificObject = QString::fromUtf8(argv[++i]);
+            setValueText = QString::fromUtf8(argv[++i]);
+        } else if (arg == "-f") {
+            follow = true;
+        } else {
+            positional.append(arg);
+        }
     }
 
-    if (argc > argStart && QString::fromUtf8(argv[argStart]) == "-v") {
-        verbose = true;
-        argStart++;
-    }
-
-    if (argc > argStart) {
-        QString arg = QString::fromUtf8(argv[argStart]);
+    if (!positional.isEmpty()) {
+        const QString arg = positional.first();
         if (arg.startsWith("/")) {
             useFilter = true;
             filterPattern = arg.mid(1);
@@ -403,9 +723,13 @@ int main(int argc, char *argv[])
         }
     }
 
+    // Follow mode needs server push, only available on the SSL port
+    if (follow || doSet)
+        useSslPort = true;
+
     // Choose mode
     if (useSslPort) {
-        return sslPortMode(filterPattern, specificObject, verbose);
+        return sslPortMode(filterPattern, specificObject, verbose, follow, doSet, setValueText);
     } else {
         return controlPortMode(filterPattern, specificObject, verbose);
     }
