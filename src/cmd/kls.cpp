@@ -309,7 +309,10 @@ int loginMode()
 }
 
 // Control port mode (simple SSL, text-based protocol)
-int controlPortMode(const QString &filterPattern, const QString &specificObject, bool verbose)
+// Returned by controlPortMode() when the control port cannot be reached (caller may fall back to SSL mode)
+static const int ControlUnavailable = -2;
+
+int controlPortMode(const QString &filterPattern, const QString &specificObject, bool verbose, QString *connectError = nullptr)
 {
     QSslSocket socket;
     QSettings settings("/etc/kazad.conf", QSettings::IniFormat);
@@ -333,14 +336,16 @@ int controlPortMode(const QString &filterPattern, const QString &specificObject,
     socket.connectToHostEncrypted(host, port);
 
     if (!socket.waitForConnected(5000)) {
-        qDebug() << "Connection error:" << socket.errorString();
-        return -1;
+        if (connectError)
+            *connectError = "Connection error: " + socket.errorString();
+        return ControlUnavailable;
     }
 
     // Wait for SSL handshake to complete
     if (!socket.waitForEncrypted(5000)) {
-        qDebug() << "SSL handshake error:" << socket.errorString();
-        return -1;
+        if (connectError)
+            *connectError = "SSL handshake error: " + socket.errorString();
+        return ControlUnavailable;
     }
 
     // Send command based on mode
@@ -731,6 +736,14 @@ int main(int argc, char *argv[])
     if (useSslPort) {
         return sslPortMode(filterPattern, specificObject, verbose, follow, doSet, setValueText);
     } else {
-        return controlPortMode(filterPattern, specificObject, verbose);
+        QString error;
+        int rc = controlPortMode(filterPattern, specificObject, verbose, &error);
+        if (rc != ControlUnavailable)
+            return rc;
+        // Silent fallback: report the control port error only if SSL mode fails too
+        int sslRc = sslPortMode(filterPattern, specificObject, verbose, follow, doSet, setValueText);
+        if (sslRc != 0)
+            qDebug().noquote() << "(control port:" << error << ")";
+        return sslRc;
     }
 }
